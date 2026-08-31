@@ -160,7 +160,9 @@ class _CtypesBthTransport:
                 raise OSError("winsock ioctlsocket(FIONBIO) failed")
             rc = ws2.connect(fd, ctypes.byref(sa), ctypes.sizeof(sa))
             if rc != 0 and ws2.WSAGetLastError() != _WSAEWOULDBLOCK:
-                raise OSError(_wsa_error(ws2.WSAGetLastError()))
+                code = ws2.WSAGetLastError()
+                _maybe_authenticate(self._mac, code)
+                raise OSError(_wsa_error_with_device(self._mac, code))
 
             sock = socket.socket(fileno=fd)
             try:
@@ -169,19 +171,28 @@ class _CtypesBthTransport:
                     _, writable, errored = select.select(
                         [], [sock], [sock], 5.0)
                     if not writable:
+                        code = 10060
+                        _maybe_authenticate(self._mac, code)
                         raise OSError(
-                            _WSA_ERRORS.get(10060, "connect timed out"))
+                            _wsa_error_with_device(self._mac, code))
                     if errored:
                         try:
                             err = sock.getsockopt(socket.SOL_SOCKET,
                                                   socket.SO_ERROR)
                             if err:
-                                raise OSError(_wsa_error(err))
+                                code = err
+                                _maybe_authenticate(self._mac, code)
+                                raise OSError(
+                                    _wsa_error_with_device(self._mac, code))
                         except OSError as e:
                             # getsockopt(SO_ERROR) raises with the WSA code
                             # as errno when a pending error exists
                             if e.errno:
-                                raise OSError(_wsa_error(e.errno)) from None
+                                code = e.errno
+                                _maybe_authenticate(self._mac, code)
+                                raise OSError(
+                                    _wsa_error_with_device(self._mac, code)
+                                ) from None
                             raise
                 # Back to blocking mode for the stream reads
                 if ws2.ioctlsocket(fd, ctypes.c_ulong(_FIONBIO),
@@ -215,6 +226,172 @@ def _wsa_error(code):
     if msg:
         return f"winsock: {msg} (WSA {code})"
     return f"winsock connect failed (WSA {code})"
+
+
+# ---------------------------------------------------------------------
+# Windows Bluetooth device info (bthprops.cpl) — used to diagnose why a
+# connect failed and to pop the pairing dialog for unauthenticated
+# devices.  All calls are guarded: any failure returns None and the
+# caller falls back to the plain WSA message.
+# ---------------------------------------------------------------------
+_auth_attempted = {"flag": False}   # pop the pairing dialog at most once/run
+
+
+def _find_bt_device(mac):
+    """Look up a paired device in Windows' Bluetooth cache by MAC.
+
+    Returns {"name", "connected", "remembered", "authenticated"} or None.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _SYSTEMTIME(ctypes.Structure):
+        _fields_ = [("wYear", wintypes.WORD), ("wMonth", wintypes.WORD),
+                    ("wDayOfWeek", wintypes.WORD), ("wDay", wintypes.WORD),
+                    ("wHour", wintypes.WORD), ("wMinute", wintypes.WORD),
+                    ("wSecond", wintypes.WORD),
+                    ("wMilliseconds", wintypes.WORD)]
+
+    class _BTH_DEVICE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("Address", ctypes.c_ulonglong),
+            ("ulClassofDevice", wintypes.ULONG),
+            ("fConnected", wintypes.BOOL),
+            ("fRemembered", wintypes.BOOL),
+            ("fAuthenticated", wintypes.BOOL),
+            ("stLastSeen", _SYSTEMTIME),
+            ("stLastUsed", _SYSTEMTIME),
+            ("szName", wintypes.WCHAR * 248),
+        ]
+
+    class _BTH_SEARCH_PARAMS(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("fReturnAuthenticated", wintypes.BOOL),
+            ("fReturnRemembered", wintypes.BOOL),
+            ("fReturnUnknown", wintypes.BOOL),
+            ("fReturnConnected", wintypes.BOOL),
+            ("fIssueInquiry", wintypes.BOOL),
+            ("cTimeoutMultiplier", wintypes.UCHAR),
+            ("hRadio", ctypes.c_void_p),
+        ]
+
+    bthprops = ctypes.windll.bthprops
+    bthprops.BluetoothFindFirstDevice.restype = ctypes.c_void_p
+    bthprops.BluetoothFindNextDevice.restype = wintypes.BOOL
+    bthprops.BluetoothFindDeviceClose.restype = wintypes.BOOL
+
+    params = _BTH_SEARCH_PARAMS()
+    params.dwSize = ctypes.sizeof(params)
+    params.fReturnAuthenticated = True
+    params.fReturnRemembered = True
+    params.fReturnUnknown = True
+    params.fReturnConnected = True
+    params.fIssueInquiry = False
+    params.cTimeoutMultiplier = 0
+
+    info = _BTH_DEVICE_INFO()
+    info.dwSize = ctypes.sizeof(info)
+
+    target = int(mac.replace(":", ""), 16)
+    handle = bthprops.BluetoothFindFirstDevice(ctypes.byref(params),
+                                               ctypes.byref(info))
+    if not handle:
+        return None
+    try:
+        while True:
+            if info.Address == target:
+                return {"name": info.szName,
+                        "connected": bool(info.fConnected),
+                        "remembered": bool(info.fRemembered),
+                        "authenticated": bool(info.fAuthenticated)}
+            if not bthprops.BluetoothFindNextDevice(handle, ctypes.byref(info)):
+                return None
+    finally:
+        bthprops.BluetoothFindDeviceClose(handle)
+
+
+def _authenticate_bt_device(mac):
+    """Pop Windows' pairing dialog for an unauthenticated paired device.
+
+    Called at most once per app run so the receiver's retry loops can't
+    spam dialogs.  Returns True if the dialog was shown.
+    """
+    if _auth_attempted["flag"]:
+        return False
+    _auth_attempted["flag"] = True
+
+    import ctypes
+    from ctypes import wintypes
+
+    class _SYSTEMTIME(ctypes.Structure):
+        _fields_ = [("wYear", wintypes.WORD), ("wMonth", wintypes.WORD),
+                    ("wDayOfWeek", wintypes.WORD), ("wDay", wintypes.WORD),
+                    ("wHour", wintypes.WORD), ("wMinute", wintypes.WORD),
+                    ("wSecond", wintypes.WORD),
+                    ("wMilliseconds", wintypes.WORD)]
+
+    class _BTH_DEVICE_INFO(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("Address", ctypes.c_ulonglong),
+            ("ulClassofDevice", wintypes.ULONG),
+            ("fConnected", wintypes.BOOL),
+            ("fRemembered", wintypes.BOOL),
+            ("fAuthenticated", wintypes.BOOL),
+            ("stLastSeen", _SYSTEMTIME),
+            ("stLastUsed", _SYSTEMTIME),
+            ("szName", wintypes.WCHAR * 248),
+        ]
+
+    bthprops = ctypes.windll.bthprops
+    bthprops.BluetoothGetDeviceInfo.restype = wintypes.DWORD
+
+    info = _BTH_DEVICE_INFO()
+    info.dwSize = ctypes.sizeof(info)
+    info.Address = int(mac.replace(":", ""), 16)
+    if bthprops.BluetoothGetDeviceInfo(None, ctypes.byref(info)) != 0:
+        return False
+    if info.fAuthenticated:
+        return False
+    bthprops.BluetoothAuthenticateDevice.restype = wintypes.DWORD
+    bthprops.BluetoothAuthenticateDevice(
+        None, None, ctypes.byref(info), ctypes.c_wchar_p("0000"), 4)
+    return True
+
+
+def _maybe_authenticate(mac, code):
+    """On an unauthenticated-device error, pop Windows' pairing dialog
+    once (best-effort — failures are silent)."""
+    if code != 10049:
+        return
+    try:
+        _authenticate_bt_device(mac)
+    except Exception:
+        pass
+
+
+def _wsa_error_with_device(mac, code):
+    """WSA error message enriched with Windows' view of the pairing."""
+    base = _wsa_error(code)
+    if code not in (10049, 10060, 10064, 10065):
+        return base
+    try:
+        dev = _find_bt_device(mac)
+    except Exception:
+        dev = None
+    if dev is None:
+        return (f"{base} — device not found in Windows' Bluetooth list "
+                f"(wrong MAC? pair 'Pi-Health' first)")
+    if not dev["authenticated"]:
+        return (f"{base} — Windows knows '{dev['name']}' but the pairing "
+                f"is NOT authenticated: re-pair it, or accept the pairing "
+                f"dialog the app is opening")
+    if not dev["remembered"]:
+        return (f"{base} — '{dev['name']}' is not remembered/paired on "
+                f"this Windows account (app running as a different user?)")
+    return f"{base} — '{dev['name']}' is paired and authenticated"
 
 
 class _AfBluetoothTransport:
