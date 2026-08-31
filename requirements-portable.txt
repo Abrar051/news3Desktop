@@ -1,0 +1,18 @@
+# Portable-build dependencies (cross-platform subset — used by GitHub Actions
+# on ubuntu-22.04 and windows-latest). The root requirements.txt includes
+# Pi-only packages (Adafruit-Blinka, lgpio, smbus2) and the voice-STT stack
+# that cannot install on a Windows runner and are excluded from the bundle.
+matplotlib>=3.11
+numpy>=2.5
+pandas>=2.2
+pillow>=12.3
+pyserial>=3.5
+python-telegram-bot[job-queue]>=22.8
+flask>=3.1
+flask-socketio>=5.6
+flask-cors>=6.0
+pyinstaller==6.22.*
+# Bluetooth Classic SPP on Windows is handled by the app's stdlib ctypes
+# AF_BTH transport (app/bluetooth/receiver.py) — no third-party package
+# needed. (pybluez2 is not bundled: PyPI has no cp313 wheels, and its
+# master RFCOMM socket raises KeyError on Windows.)

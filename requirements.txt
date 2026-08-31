@@ -1,0 +1,16 @@
+adafruit-circuitpython-bme280>=2.6
+adafruit-circuitpython-mlx90614>=1.2
+adafruit-circuitpython-busdevice>=5.2
+adafruit-circuitpython-connectionmanager>=3.1
+adafruit-circuitpython-requests>=4.1
+Adafruit-Blinka>=9.1
+Adafruit-PlatformDetect>=3.89
+matplotlib>=3.11
+numpy>=2.5
+pillow>=12.3
+pyserial>=3.5
+smbus2>=0.6.1
+lgpio>=0.2.2
+pandas>=2.2
+python-telegram-bot[job-queue]>=21.0
+faster-whisper>=1.0

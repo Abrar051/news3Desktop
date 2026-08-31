@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#005EB8">
+<title>NEWS2+ Monitor</title>
+<!-- Telegram Mini App SDK -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#F5F7F8;--surface:#FFFFFF;--border:#DDE3E8;--ink:#0B1F33;--ink-muted:#5B6B7A;--primary:#005EB8;--s0:#1E7A42;--s0bg:#E8F6ED;--s1:#7A5D00;--s1bg:#FFF3CD;--s2:#B05A00;--s2bg:#FFE5CC;--s3:#B01E1E;--s3bg:#FCEAEA}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5;-webkit-font-smoothing:antialiased;padding:16px;max-width:480px;margin:0 auto;min-height:100dvh;transition:background 0.2s,color 0.2s}
+h1{font-size:1.2rem;margin-bottom:2px}
+.subtitle{font-size:0.75rem;color:var(--ink-muted);margin-bottom:16px}
+.card{background:var(--surface);border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06);transition:background 0.2s}
+.card-hdr{font-size:0.7rem;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:var(--ink-muted);margin-bottom:10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.vital{text-align:center;padding:8px}
+.vital-val{font-size:1.5rem;font-weight:700;line-height:1.2}
+.vital-unit{font-size:0.7rem;font-weight:400;color:var(--ink-muted)}
+.vital-label{font-size:0.65rem;color:var(--ink-muted);margin-top:2px}
+.news2-val{font-size:2.2rem;font-weight:800}
+.news2-risk{font-size:0.75rem;font-weight:700;padding:4px 12px;border-radius:100px;display:inline-block}
+.risk-container{text-align:center}
+.risk-score{font-size:3rem;font-weight:800;line-height:1}
+.risk-band{font-size:0.85rem;font-weight:700;margin-top:4px}
+.bar-wrap{width:100%;height:10px;background:var(--border);border-radius:5px;overflow:hidden;margin:6px 0}
+.bar-fill{height:100%;border-radius:5px;transition:width 0.5s}
+.metric-row{display:flex;justify-content:space-between;align-items:center;padding:4px 0;font-size:0.8rem}
+.status{font-size:0.65rem;color:var(--ink-muted);text-align:center;margin-top:12px}
+.status-dot{width:6px;height:6px;border-radius:50%;display:inline-block;margin-right:4px}
+.live{background:#1E7A42;box-shadow:0 0 6px #1E7A42}
+.offline{background:#B01E1E}
+.badge{display:inline-block;padding:2px 8px;border-radius:100px;font-size:0.65rem;font-weight:700}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}
+.pulse{animation:pulse 2s infinite}
+.tabs{display:flex;gap:0;margin-bottom:0;overflow-x:auto;-webkit-overflow-scrolling:touch;border-bottom:2px solid var(--primary)}
+.tab{padding:10px 18px;border:none;border-radius:10px 10px 0 0;font-size:0.78rem;font-weight:600;cursor:pointer;background:var(--border);color:var(--ink-muted);white-space:nowrap;transition:all 0.15s;position:relative;margin-right:2px}
+.tab:hover{background:#c8d6e0;color:var(--ink)}
+.tab.active{background:var(--primary);color:#fff;font-weight:700;box-shadow:0 -2px 6px rgba(0,0,0,0.08)}
+.tab-content{background:var(--surface);border-radius:0 10px 10px 10px;padding:16px;min-height:200px;box-shadow:0 1px 3px rgba(0,0,0,0.06)}
+.loading{text-align:center;padding:40px;color:var(--ink-muted)}
+.error{background:var(--s3bg);color:var(--s3);padding:12px;border-radius:10px;margin-bottom:12px;font-size:0.8rem}
+.tg-banner{display:none;background:var(--primary);color:#fff;text-align:center;padding:6px 12px;border-radius:10px;margin-bottom:12px;font-size:0.7rem;font-weight:600}
+</style>
+</head>
+<body>
+
+<h1>NEWS2+ Monitor</h1>
+<p class="subtitle" id="updated">Loading...</p>
+<div id="tgBanner" class="tg-banner">Telegram Mini App</div>
+
+<div id="tabs" class="tabs">
+  <button class="tab active" onclick="showTab('dash')">Dashboard</button>
+  <button class="tab" onclick="showTab('risk')">Risk</button>
+  <button class="tab" onclick="showTab('ppg')">PPG</button>
+  <button class="tab" onclick="showTab('overview')">Overview</button>
+  <button class="tab" onclick="showTab('devices')">Devices</button>
+  <button class="tab" onclick="showTab('routing')">Routing</button>
+  <button class="tab" onclick="showTab('reminders')">Reminders</button>
+</div>
+
+<div class="tab-content"><div id="content"><div class="loading">Loading live data...</div></div></div>
+<p class="status" id="status"></p>
+
+<script>
+let snapshot = null;
+let currentTab = 'dash';
+
+async function fetchData() {
+  try {
+    const r = await fetch('/api/v1/dashboard');
+    snapshot = await r.json();
+    const src = snapshot.vitals?.source || 'unknown';
+    const srcLabel = src === 'live' ? 'Live Registry' :
+                     src === 'db' ? 'Database (registry unavailable)' :
+                     'No Data';
+    document.getElementById('updated').textContent =
+      'Updated: ' + new Date().toLocaleTimeString() + ' · ' + srcLabel;
+    document.getElementById('status').innerHTML =
+      '<span class="status-dot ' + (src === 'live' ? 'live' : 'offline') + '"></span> ' +
+      srcLabel + ' · PPG: ' + (snapshot.ppg?.source || 'none');
+    renderTab();
+  } catch(e) {
+    document.getElementById('status').innerHTML =
+      '<span class="status-dot offline"></span> Disconnected';
+  }
+}
+
+function showTab(t) {
+  currentTab = t;
+  document.querySelectorAll('.tab').forEach(function(el) { el.classList.remove('active'); });
+  var tabButtons = document.querySelectorAll('#tabs .tab');
+  var names = ['dash','risk','ppg','overview','devices','routing','reminders'];
+  for (var i = 0; i < tabButtons.length; i++) {
+    if (names[i] === t) { tabButtons[i].classList.add('active'); break; }
+  }
+  if (t === 'devices') devicesData = null;  // always refetch on entry
+  if (t === 'routing') routingData = null;  // always refetch on entry
+  if (t === 'reminders') { remindersData = null; remMeds = null; }  // always refetch on entry
+  renderTab();
+}
+
+function scoreColor(s) {
+  if(s===3)return{ink:'var(--s3)',bg:'var(--s3bg)'};
+  if(s===2)return{ink:'var(--s2)',bg:'var(--s2bg)'};
+  if(s===1)return{ink:'var(--s1)',bg:'var(--s1bg)'};
+  return{ink:'var(--s0)',bg:'var(--s0bg)'};
+}
+
+function riskColor(b) {
+  if(b==='high')return{ink:'var(--s3)',bg:'var(--s3bg)'};
+  if(b==='elevated')return{ink:'var(--s2)',bg:'var(--s2bg)'};
+  if(b==='moderate')return{ink:'var(--s1)',bg:'var(--s1bg)'};
+  return{ink:'var(--s0)',bg:'var(--s0bg)'};
+}
+
+function fmt(v,u){return v!=null?(Number.isInteger(v)?v:v.toFixed(1))+(u||''):'<span style="color:var(--ink-muted);font-size:0.7rem">Missing</span>';}
+
+function renderDash() {
+  const v = snapshot?.vitals || {};
+  const n = snapshot?.news2 || {};
+  const sub = n.sub_scores || {};
+  const cards = [
+    ['Heart Rate',fmt(v.heart_rate,' BPM'),sub.hr],
+    ['SpO₂',fmt(v.spo2,'%'),sub.spo2],
+    ['Resp. Rate',fmt(v.respiratory_rate,' bpm'),sub.rr],
+    ['Temperature',v.temperature_c!=null?v.temperature_c.toFixed(1)+'°C':'--',sub.temp],
+    ['Blood Pressure',fmt(v.systolic_bp,' mmHg'),sub.bp],
+    ['ACVPU',v.acvpu_label||v.acvpu_code||'--',sub.acvpu],
+  ];
+
+  let html = '<div class="grid2">';
+  cards.forEach(([label,val,score]) => {
+    const c = score!=null?scoreColor(score):{ink:'var(--ink)',bg:'transparent'};
+    html += `<div class="card vital">
+      <div class="card-hdr">${label}</div>
+      <div class="vital-val" style="color:${c.ink}">${val}</div>
+      ${score!=null?`<span class="badge" style="color:${c.ink};background:${c.bg}">Score ${score}</span>`:''}
+    </div>`;
+  });
+  html += '</div>';
+
+  // NEWS2 badge
+  if(n.total!=null) {
+    const rc = riskColor(n.clinical_risk);
+    html += `<div class="card" style="text-align:center">
+      <div class="card-hdr">NEWS2 Score</div>
+      <div class="news2-val" style="color:${rc.ink}">${n.total}<span style="font-size:0.6em">/15</span></div>
+      <span class="news2-risk" style="color:${rc.ink};background:${rc.bg}">${n.clinical_risk||'?'}</span>
+    </div>`;
+  }
+
+  // Mini risk
+  const r = snapshot?.risk;
+  if(r?.score!=null) {
+    const rc = riskColor(r.risk_band);
+    html += `<div class="card risk-container">
+      <div class="card-hdr">Deterioration Risk</div>
+      <div class="risk-score" style="color:${rc.ink}">${r.score}</div>
+      <div class="risk-band" style="color:${rc.ink}">${r.risk_band?.toUpperCase()}</div>
+      ${r.driver_summary?`<p style="font-size:0.7rem;color:var(--ink-muted);margin-top:6px">${r.driver_summary}</p>`:''}
+    </div>`;
+  }
+
+  // Adherence
+  const adh = snapshot?.adherence;
+  if(adh?.total > 0) {
+    const pct = Math.round(adh.taken/adh.total*100);
+    html += `<div class="card"><div class="card-hdr">Today's Adherence</div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--s0) ${pct}%, var(--border) 0);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:0.7rem">${pct}%</div>
+        <div style="font-size:0.7rem">Taken: ${adh.taken} · Late: ${adh.late} · Missed: ${adh.missed}</div>
+      </div></div>`;
+  }
+
+  return html;
+}
+
+function renderRisk() {
+  const r = snapshot?.risk;
+  if(!r || r.score==null) return '<div class="loading">No risk data yet. The Early Warning tab in the Tkinter app computes scores every ~7s.</div>';
+
+  const rc = riskColor(r.risk_band);
+  let html = `<div class="card risk-container">
+    <div class="card-hdr">Deterioration Risk Score</div>
+    <div class="risk-score" style="color:${rc.ink}">${r.score}</div>
+    <div class="risk-band" style="color:${rc.ink}">${r.risk_band?.toUpperCase()}</div>
+    ${r.chronic_multiplier>1?`<div style="font-size:0.7rem;color:var(--ink-muted);margin-top:4px">Chronic multiplier: ${r.chronic_multiplier.toFixed(2)}x</div>`:''}
+    ${r.driver_summary?`<div style="font-size:0.75rem;color:var(--ink-muted);margin-top:8px;text-align:left">${r.driver_summary}</div>`:''}
+  </div>`;
+
+  if(r.spo2_current||r.rmssd_current||r.pi_current) {
+    html += `<div class="card"><div class="card-hdr">Snapshot at Score Time</div>`;
+    if(r.news2_total) html += `<div class="metric-row"><span>NEWS2</span><strong>${r.news2_total}/15</strong></div>`;
+    if(r.spo2_current) html += `<div class="metric-row"><span>SpO₂</span><strong>${r.spo2_current}%</strong></div>`;
+    if(r.rmssd_current) html += `<div class="metric-row"><span>RMSSD</span><strong>${r.rmssd_current} ms</strong></div>`;
+    if(r.pi_current) html += `<div class="metric-row"><span>Perfusion Index</span><strong>${r.pi_current}%</strong></div>`;
+    html += '</div>';
+  }
+
+  if(r.disclaimer) {
+    html += `<div style="background:var(--s2bg);color:var(--s2);padding:8px 12px;border-radius:10px;font-size:0.65rem;margin-bottom:12px">⚠ ${r.disclaimer}</div>`;
+  }
+
+  return html;
+}
+
+function renderPpg() {
+  const p = snapshot?.ppg;
+  if(!p) return '<div class="loading">No PPG data available.</div>';
+
+  let html = `<div class="card"><div class="card-hdr">PPG Metrics (${p.source||'unknown'})</div>
+    <div class="grid4">`;
+  const metrics = [
+    ['HR (PPG)', fmt(p.hr_ppg_mean,' BPM')],
+    ['SDNN', fmt(p.sdnn_mean,' ms')],
+    ['RMSSD', fmt(p.rmssd_mean,' ms')],
+    ['pNN50', fmt(p.pnn50_mean,'%')],
+    ['Perf. Index', fmt(p.pi_mean,'%')],
+    ['Quality', fmt(p.quality_mean,'/100')],
+    ['PPG-RR', fmt(p.ppg_rr_mean,' bpm')],
+    ['Motion', p.motion_artifact_pct!=null?(p.motion_artifact_pct*100).toFixed(0)+'%':'--'],
+  ];
+  metrics.forEach(([label,val]) => {
+    html += `<div class="vital"><div class="vital-val">${val}</div><div class="vital-label">${label}</div></div>`;
+  });
+  html += '</div></div>';
+  return html;
+}
+
+var overviewData = null;
+
+async function fetchOverview() {
+  try {
+    var results = await Promise.all([
+      fetch('/api/v1/food-log?limit=10').then(function(r){ return r.json(); }).catch(function(){ return []; }),
+      fetch('/api/v1/medicine-log?limit=10').then(function(r){ return r.json(); }).catch(function(){ return []; }),
+      fetch('/api/v1/clinical-events?limit=10').then(function(r){ return r.json(); }).catch(function(){ return []; }),
+      fetch('/api/v1/risk-scores?limit=5').then(function(r){ return r.json(); }).catch(function(){ return []; }),
+      fetch('/api/v1/patient-profile').then(function(r){ return r.json(); }).catch(function(){ return null; }),
+    ]);
+    overviewData = {
+      food: Array.isArray(results[0]) ? results[0] : [],
+      meds: Array.isArray(results[1]) ? results[1] : [],
+      events: Array.isArray(results[2]) ? results[2] : [],
+      riskScores: Array.isArray(results[3]) ? results[3] : [],
+      profile: results[4],
+    };
+  } catch(e) { overviewData = null; }
+  renderTab();
+}
+
+function renderOverview() {
+  fetchOverview();
+  if (!overviewData) {
+    return '<div class="loading">Loading overview data...</div>';
+  }
+
+  var html = '';
+  var d = overviewData;
+
+  // -- Adherence from snapshot --
+  var adh = snapshot?.adherence;
+  if (adh && adh.total > 0) {
+    var pct = Math.round(adh.taken / adh.total * 100);
+    html += '<div class="card"><div class="card-hdr">Today\'s Medicine Adherence</div>' +
+      '<div style="display:flex;align-items:center;gap:12px">' +
+      '<div style="width:48px;height:48px;border-radius:50%;background:conic-gradient(var(--s0) ' + pct + '%, var(--border) 0);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:0.75rem">' + pct + '%</div>' +
+      '<div style="font-size:0.75rem">Taken: ' + (adh.taken||0) + ' &middot; Late: ' + (adh.late||0) + ' &middot; Missed: ' + (adh.missed||0) + '</div>' +
+      '</div></div>';
+  }
+
+  // -- Risk score history --
+  if (d.riskScores.length > 0) {
+    html += '<div class="card"><div class="card-hdr">Recent Risk Scores</div>';
+    d.riskScores.slice(0, 5).forEach(function(r) {
+      var band = r.risk_band || 'low';
+      var rc = riskColor(band);
+      html += '<div class="metric-row"><span>' + (r.timestamp||'').slice(0,16).replace('T',' ') + '</span>' +
+        '<span class="badge" style="color:' + rc.ink + ';background:' + rc.bg + '">' + (r.score||'--') + ' &middot; ' + (band||'--').toUpperCase() + '</span></div>';
+    });
+    html += '</div>';
+  }
+
+  // -- Recent food log --
+  if (d.food.length > 0) {
+    html += '<div class="card"><div class="card-hdr">Recent Meals</div>';
+    d.food.slice(0, 5).forEach(function(f) {
+      html += '<div class="metric-row"><span>' + (f.meal_type||'Meal') + ': ' + (f.food_description||f.food||'--') + '</span>' +
+        '<span style="font-size:0.65rem;color:var(--ink-muted)">' + (f.meal_date||'') + ' ' + (f.scheduled_time||'') + '</span></div>';
+    });
+    html += '</div>';
+  }
+
+  // -- Recent medicine log --
+  if (d.meds.length > 0) {
+    html += '<div class="card"><div class="card-hdr">Recent Medications</div>';
+    d.meds.slice(0, 5).forEach(function(m) {
+      var st = m.status || 'pending';
+      var sc = st==='taken'?'var(--s0)':st==='late'?'var(--s2)':st==='missed'?'var(--s3)':'var(--ink-muted)';
+      html += '<div class="metric-row"><span>' + (m.medicine_name||'--') + ' ' + (m.dosage||'') + '</span>' +
+        '<span style="font-size:0.65rem;color:' + sc + ';font-weight:600">' + st.toUpperCase() + '</span></div>';
+    });
+    html += '</div>';
+  }
+
+  // -- Clinical events --
+  if (d.events.length > 0) {
+    html += '<div class="card"><div class="card-hdr">Clinical Events</div>';
+    d.events.slice(0, 5).forEach(function(e) {
+      html += '<div class="metric-row"><span>' + (e.event_type||'event') + '</span>' +
+        '<span style="font-size:0.65rem;color:var(--ink-muted)">' + (e.timestamp||'').slice(0,16).replace('T',' ') + '</span></div>';
+      if (e.notes) html += '<div style="font-size:0.7rem;color:var(--ink-muted);margin-bottom:4px">' + e.notes + '</div>';
+    });
+    html += '</div>';
+  }
+
+  // -- Patient profile summary --
+  if (d.profile && (d.profile.age || d.profile.sex)) {
+    var p = d.profile;
+    html += '<div class="card"><div class="card-hdr">Patient Profile</div>' +
+      '<div style="font-size:0.78rem">' +
+      (p.age ? '<div class="metric-row"><span>Age</span><strong>' + p.age + '</strong></div>' : '') +
+      (p.sex ? '<div class="metric-row"><span>Sex</span><strong>' + p.sex + '</strong></div>' : '') +
+      (p.bmi ? '<div class="metric-row"><span>BMI</span><strong>' + p.bmi.toFixed(1) + '</strong></div>' : '') +
+      (p.smoking ? '<div class="metric-row"><span>Smoking</span><strong>' + p.smoking + '</strong></div>' : '') +
+      '</div></div>';
+  }
+
+  // -- Empty state --
+  if (!html) {
+    html = '<div class="card"><div class="card-hdr">Overview</div>' +
+      '<p style="font-size:0.8rem;color:var(--ink-muted)">No data available yet. Start logging food, medicine, and clinical events in the Tkinter desktop app.</p></div>';
+  }
+
+  return html;
+}
+
+// ============================================================
+// Devices tab — mobiles connected to the Telegram bot
+// ============================================================
+
+var devicesData = null;
+var myChatId = null;
+var DEVICE_ROLES = ['Clinician', 'Relative', 'Patient'];
+var deviceRoleErrors = {};  // chat_id -> inline error text ('' means none)
+try {
+  var tgUser = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user;
+  if (tgUser && tgUser.id != null) myChatId = String(tgUser.id);
+} catch(e) {}
+
+async function fetchDevices() {
+  try {
+    var r = await fetch('/api/v1/telegram/devices');
+    devicesData = await r.json();
+    if (!Array.isArray(devicesData)) devicesData = [];
+  } catch(e) { devicesData = null; }
+  renderTab();
+}
+
+async function setDeviceRole(chatId, sel) {
+  var role = sel.value;
+  if (!role) return;  // placeholder selected — no-op
+  sel.disabled = true;
+  try {
+    var r = await fetch('/api/v1/telegram/devices/' + chatId + '/role', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: role })
+    });
+    var body = await r.json().catch(function() { return {}; });
+    if (r.ok) {
+      for (var i = 0; i < devicesData.length; i++) {
+        if (String(devicesData[i].chat_id) === chatId) devicesData[i].role = body.role || role;
+      }
+      deviceRoleErrors[chatId] = '';
+    } else {
+      deviceRoleErrors[chatId] = body.error || 'Failed to save role';
+    }
+  } catch(e) {
+    deviceRoleErrors[chatId] = 'Network error — try again';
+  }
+  renderTab();  // re-render: shows the new role, or snaps the select back on error
+}
+
+function renderDevices() {
+  if (devicesData === null) {
+    fetchDevices();
+    return '<div class="loading">Loading devices...</div>';
+  }
+  if (devicesData.length === 0) {
+    return '<div class="card"><div class="card-hdr">Connected Devices</div>' +
+      '<p style="font-size:0.8rem;color:var(--ink-muted)">No devices connected yet. Open the bot in Telegram and press /start or send any message.</p></div>';
+  }
+  var html = '<div class="card-hdr" style="display:flex;justify-content:space-between;align-items:center">Connected Devices' +
+    '<button onclick="fetchDevices()" style="border:none;background:var(--border);color:var(--ink);border-radius:8px;padding:4px 10px;font-size:0.7rem;font-weight:600;cursor:pointer">⟳ Refresh</button></div>';
+  devicesData.forEach(function(d, idx) {
+    var displayName = (d.name && d.name !== 'Unknown') ? d.name : 'Device ' + (idx + 1);
+    var isMe = myChatId && d.chat_id === myChatId;
+    var cid = String(d.chat_id);
+    var cidEsc = cid.replace(/'/g, "\\'");
+    var role = DEVICE_ROLES.indexOf(d.role) >= 0 ? d.role : null;
+    html += '<div class="card">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center">' +
+        '<span style="font-weight:700;font-size:0.9rem">' + displayName + '</span>' +
+        (isMe ? '<span class="badge" style="background:var(--primary);color:#fff">This device</span>' : '') +
+      '</div>' +
+      '<div class="metric-row"><span>Chat ID</span><strong style="font-size:0.7rem">' + d.chat_id + '</strong></div>' +
+      '<div style="margin-top:2px">' +
+        '<select onchange="setDeviceRole(\'' + cidEsc + '\', this)"' +
+          ' style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:3px 8px;font:inherit;font-size:0.7rem;color:var(--ink);cursor:pointer">' +
+          (role === null ? '<option value="" selected disabled>Set role…</option>' : '') +
+          '<option value="Clinician"' + (role === 'Clinician' ? ' selected' : '') + '>Clinician</option>' +
+          '<option value="Relative"' + (role === 'Relative' ? ' selected' : '') + '>Relative</option>' +
+          '<option value="Patient"' + (role === 'Patient' ? ' selected' : '') + '>Patient</option>' +
+        '</select>' +
+        '<div style="font-size:0.65rem;color:var(--s3)">' + (deviceRoleErrors[cid] || '') + '</div>' +
+      '</div>' +
+      (d.username ? '<div class="metric-row"><span>Username</span><strong>@' + d.username + '</strong></div>' : '') +
+    '</div>';
+  });
+  return html;
+}
+
+// ============================================================
+// Routing tab — which role receives which message type
+// ============================================================
+
+var routingData = null;      // {routes, categories, roles} from GET
+var routingStatus = '';      // inline status HTML for the matrix
+var routingSaving = false;   // one in-flight matrix POST at a time
+var bcType = 'Announcement'; // composer state survives re-renders
+var bcText = '';
+var bcStatus = '';
+var bcSending = false;
+
+async function fetchRouting() {
+  try {
+    var r = await fetch('/api/v1/telegram/message-routes');
+    routingData = await r.json();
+    if (!routingData || !routingData.routes) routingData = null;
+  } catch(e) { routingData = null; }
+  renderTab();
+}
+
+async function toggleRoute(cat, role) {
+  if (routingSaving || !routingData) return;
+  routingSaving = true;
+  var next = {};
+  routingData.categories.forEach(function(c) { next[c] = routingData.routes[c].slice(); });
+  var i = next[cat].indexOf(role);
+  if (i >= 0) next[cat].splice(i, 1); else next[cat].push(role);
+  routingStatus = '<span style="color:var(--ink-muted)">Saving...</span>';
+  renderTab();
+  try {
+    var r = await fetch('/api/v1/telegram/message-routes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ routes: next })
+    });
+    var body = await r.json().catch(function() { return {}; });
+    if (r.ok) {
+      routingData.routes = body.routes || next;
+      routingStatus = '<span style="color:var(--s0)">Saved</span>';
+    } else {
+      routingStatus = '<span style="color:var(--s3)">' + (body.error || 'Failed to save') + '</span>';
+    }
+  } catch(e) {
+    routingStatus = '<span style="color:var(--s3)">Network error — try again</span>';
+  }
+  routingSaving = false;
+  renderTab();
+}
+
+async function sendRoutingMessage() {
+  if (bcSending) return;
+  var t = bcText.trim();
+  if (!t) return;
+  bcSending = true;
+  bcStatus = '<span style="color:var(--ink-muted)">Sending...</span>';
+  renderTab();
+  try {
+    var r = await fetch('/api/v1/telegram/broadcast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: bcType, text: t })
+    });
+    var body = await r.json().catch(function() { return {}; });
+    if (r.ok) {
+      bcText = '';
+      bcStatus = '<span style="color:var(--s0)">Sent to ' + body.sent + ' device(s)</span>';
+    } else {
+      bcStatus = '<span style="color:var(--s3)">✗ ' + (body.error || 'Failed to send') + '</span>';
+    }
+  } catch(e) {
+    bcStatus = '<span style="color:var(--s3)">✗ Network error — try again</span>';
+  }
+  bcSending = false;
+  renderTab();
+}
+
+function renderRouting() {
+  if (routingData === null) {
+    fetchRouting();
+    return '<div class="loading">Loading routing...</div>';
+  }
+  var html = '<div class="card-hdr">Message Routing</div>';
+  routingData.categories.forEach(function(cat) {
+    html += '<div class="metric-row"><span>' + cat + '</span><span>';
+    routingData.roles.forEach(function(role) {
+      var on = routingData.routes[cat] && routingData.routes[cat].indexOf(role) >= 0;
+      html += '<button onclick="toggleRoute(\'' + cat + '\',\'' + role + '\')"' +
+        (routingSaving ? ' disabled' : '') +
+        ' style="border:none;border-radius:100px;padding:2px 10px;font-size:0.65rem;font-weight:600;cursor:pointer;margin-left:4px;' +
+        (on ? 'background:var(--primary);color:#fff' : 'background:var(--border);color:var(--ink-muted)') +
+        '">' + role + '</button>';
+    });
+    html += '</span></div>';
+  });
+  html += '<p style="font-size:0.65rem;color:var(--ink-muted);margin-top:4px">Devices without a role set receive every type.</p>' +
+    '<div style="font-size:0.65rem;min-height:1em;margin-top:2px">' + routingStatus + '</div>';
+  html += '<div class="card" style="margin-top:12px">' +
+    '<div class="card-hdr">Send Message</div>' +
+    '<select id="bcType" onchange="bcType=this.value" style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:3px 8px;font:inherit;font-size:0.7rem;color:var(--ink);cursor:pointer">';
+  routingData.categories.forEach(function(cat) {
+    html += '<option value="' + cat + '"' + (bcType === cat ? ' selected' : '') + '>' + cat + '</option>';
+  });
+  html += '</select>' +
+    '<textarea id="bcText" oninput="bcText=this.value" placeholder="Type your message..." style="width:100%;height:90px;border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;font-size:0.85rem;background:var(--bg);color:var(--ink);resize:none;margin-top:6px;box-sizing:border-box"></textarea>' +
+    '<div style="font-size:0.75rem;min-height:1em;margin-top:6px">' + bcStatus + '</div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">' +
+      '<button onclick="sendRoutingMessage()"' + (bcSending ? ' disabled' : '') +
+      ' style="border:none;background:var(--primary);color:#fff;border-radius:8px;padding:7px 14px;font-size:0.75rem;font-weight:700;cursor:pointer">Send</button>' +
+    '</div>' +
+  '</div>';
+  return html;
+}
+
+// ============================================================
+// Reminders tab — AI-worded reminders for Patient devices only
+// ============================================================
+
+var remindersData = null;   // patient-role devices
+var remMeds = null;         // medicine schedule [{name, dosage, times}]
+var remChatId = '';
+var remType = 'meal';
+var remText = '';
+var remSending = false;
+var remStatus = '';
+var remSentMsg = '';        // the message text that was actually delivered
+
+async function fetchReminders() {
+  try {
+    var r = await fetch('/api/v1/telegram/devices');
+    var all = await r.json();
+    remindersData = Array.isArray(all)
+      ? all.filter(function(d) { return d.role === 'Patient'; })
+      : [];
+  } catch(e) { remindersData = null; }
+  try {
+    var r2 = await fetch('/api/v1/telegram/medicine-schedule');
+    var body2 = await r2.json();
+    remMeds = body2 && Array.isArray(body2.schedule) ? body2.schedule : [];
+  } catch(e) { remMeds = []; }
+  if (!remChatId && remindersData && remindersData.length) {
+    remChatId = String(remindersData[0].chat_id);
+  }
+  renderTab();
+}
+
+async function sendMedReminder(idx) {
+  if (remSending) return;
+  var med = remMeds && remMeds[idx];
+  if (!med) return;
+  if (!remChatId) {
+    remStatus = '<span style="color:var(--s3)">Select a patient first</span>';
+    renderTab();
+    return;
+  }
+  remSending = true;
+  remStatus = '<span style="color:var(--ink-muted)">Wording with AI...</span>';
+  remSentMsg = '';
+  renderTab();
+  try {
+    var detail = med.name + (med.dosage ? ' ' + med.dosage : '') +
+      ((med.times && med.times.length) ? ' (scheduled ' + med.times.join(', ') + ')' : '');
+    var r = await fetch('/api/v1/telegram/patient-reminder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: remChatId, type: 'medicine', text: detail })
+    });
+    var body = await r.json().catch(function() { return {}; });
+    if (r.ok) {
+      remStatus = '<span style="color:var(--s0)">✓ Sent</span>';
+      remSentMsg = body.message || '';
+    } else {
+      remStatus = '<span style="color:var(--s3)">✗ ' + (body.error || 'Failed to send') + '</span>';
+    }
+  } catch(e) {
+    remStatus = '<span style="color:var(--s3)">✗ Network error — try again</span>';
+  }
+  remSending = false;
+  renderTab();
+}
+
+async function sendReminder() {
+  if (remSending) return;
+  if (!remChatId) {
+    remStatus = '<span style="color:var(--s3)">Select a patient first</span>';
+    renderTab();
+    return;
+  }
+  if (remType === 'other' && !remText.trim()) {
+    remStatus = '<span style="color:var(--s3)">Describe what to remind about</span>';
+    renderTab();
+    return;
+  }
+  remSending = true;
+  remStatus = '<span style="color:var(--ink-muted)">Wording with AI...</span>';
+  remSentMsg = '';
+  renderTab();
+  try {
+    var r = await fetch('/api/v1/telegram/patient-reminder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: remChatId, type: remType, text: remText.trim() })
+    });
+    var body = await r.json().catch(function() { return {}; });
+    if (r.ok) {
+      remStatus = '<span style="color:var(--s0)">✓ Sent</span>';
+      remSentMsg = body.message || '';
+    } else {
+      remStatus = '<span style="color:var(--s3)">✗ ' + (body.error || 'Failed to send') + '</span>';
+    }
+  } catch(e) {
+    remStatus = '<span style="color:var(--s3)">✗ Network error — try again</span>';
+  }
+  remSending = false;
+  renderTab();
+}
+
+function renderReminders() {
+  if (remindersData === null) {
+    fetchReminders();
+    return '<div class="loading">Loading patients...</div>';
+  }
+  var html = '<div class="card-hdr" style="display:flex;justify-content:space-between;align-items:center">Patient Reminders' +
+    '<button onclick="fetchReminders()" style="border:none;background:var(--border);color:var(--ink);border-radius:8px;padding:4px 10px;font-size:0.7rem;font-weight:600;cursor:pointer">⟳ Refresh</button></div>';
+  if (remindersData.length === 0) {
+    return html + '<div class="card"><p style="font-size:0.8rem;color:var(--ink-muted)">No Patient devices found. Set a device’s role to Patient in the Devices tab first.</p></div>';
+  }
+  html += '<div class="card">' +
+    '<div class="card-hdr">Send a Reminder</div>' +
+    '<select id="remChat" onchange="remChatId=this.value" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font:inherit;font-size:0.8rem;color:var(--ink)">';
+  remindersData.forEach(function(d, idx) {
+    var displayName = (d.name && d.name !== 'Unknown') ? d.name : 'Device ' + (idx + 1);
+    html += '<option value="' + d.chat_id + '"' + (String(d.chat_id) === remChatId ? ' selected' : '') + '>' + displayName + ' (' + d.chat_id + ')</option>';
+  });
+  html += '</select>' +
+    '<select id="remType" onchange="remType=this.value" style="width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font:inherit;font-size:0.8rem;color:var(--ink);margin-top:8px">' +
+      '<option value="meal"' + (remType === 'meal' ? ' selected' : '') + '>🍽 Meal reminder</option>' +
+      '<option value="medicine"' + (remType === 'medicine' ? ' selected' : '') + '>💊 Medicine reminder</option>' +
+      '<option value="other"' + (remType === 'other' ? ' selected' : '') + '>✨ Other / custom</option>' +
+    '</select>' +
+    '<textarea id="remText" oninput="remText=this.value" placeholder="' +
+      (remType === 'other' ? 'What should the patient be reminded about?' : 'Extra context (optional) — e.g. name of the medicine or meal') +
+      '" style="width:100%;height:64px;border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;font-size:0.8rem;background:var(--bg);color:var(--ink);resize:none;margin-top:8px;box-sizing:border-box"></textarea>' +
+    '<div style="font-size:0.75rem;min-height:1em;margin-top:6px">' + remStatus + '</div>' +
+    '<div style="display:flex;justify-content:flex-end;margin-top:8px">' +
+      '<button onclick="sendReminder()"' + (remSending ? ' disabled' : '') +
+      ' style="border:none;background:var(--primary);color:#fff;border-radius:8px;padding:7px 14px;font-size:0.75rem;font-weight:700;cursor:pointer">Send Reminder</button>' +
+    '</div>';
+  if (remSentMsg) {
+    html += '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">' +
+      '<div style="font-size:0.65rem;color:var(--ink-muted);margin-bottom:4px">Sent just now:</div>' +
+      '<div style="font-size:0.8rem;color:var(--ink);background:var(--bg);border-radius:8px;padding:8px">' + remSentMsg.replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</div></div>';
+  }
+  html += '</div>';
+
+  // Medicine schedule — one-click reminder per scheduled medicine
+  if (remMeds === null) {
+    fetchReminders();
+  } else if (remMeds.length > 0) {
+    html += '<div class="card" style="margin-top:12px"><div class="card-hdr">Medicine Schedule</div>';
+    remMeds.forEach(function(m, mi) {
+      var times = (m.times && m.times.length) ? ' at ' + m.times.join(', ') : '';
+      var label = String(m.name).replace(/&/g,'&amp;').replace(/</g,'&lt;') +
+        (m.dosage ? ' — ' + String(m.dosage).replace(/&/g,'&amp;').replace(/</g,'&lt;') : '') + times;
+      html += '<div class="metric-row"><span style="font-size:0.8rem">' + label + '</span>' +
+        '<button onclick="sendMedReminder(' + mi + ')"' + (remSending ? ' disabled' : '') +
+        ' style="border:none;background:var(--border);color:var(--ink);border-radius:100px;padding:3px 12px;font-size:0.65rem;font-weight:600;cursor:pointer">Send reminder</button></div>';
+    });
+    html += '</div>';
+  }
+  return html;
+}
+
+function renderTab() {
+  if(!snapshot) { document.getElementById('content').innerHTML = '<div class="loading">Waiting for data...</div>'; return; }
+  if (currentTab === 'overview') { document.getElementById('content').innerHTML = renderOverview(); return; }
+  if (currentTab === 'devices') { document.getElementById('content').innerHTML = renderDevices(); return; }
+  if (currentTab === 'routing') {
+    document.getElementById('content').innerHTML = renderRouting();
+    // restore composer state — renderTab rewrites #content every poll
+    var sel = document.getElementById('bcType');
+    if (sel) sel.value = bcType;
+    var ta = document.getElementById('bcText');
+    if (ta) ta.value = bcText;
+    return;
+  }
+  if (currentTab === 'reminders') {
+    document.getElementById('content').innerHTML = renderReminders();
+    // restore composer state — renderTab rewrites #content every poll
+    var rsel = document.getElementById('remChat');
+    if (rsel) rsel.value = remChatId;
+    var rtype = document.getElementById('remType');
+    if (rtype) rtype.value = remType;
+    var rta = document.getElementById('remText');
+    if (rta) rta.value = remText;
+    return;
+  }
+  var renders = {dash:renderDash, risk:renderRisk, ppg:renderPpg};
+  document.getElementById('content').innerHTML = (renders[currentTab]||renderDash)();
+}
+
+// ============================================================
+// Telegram Mini App Integration
+// ============================================================
+(function initTelegram() {
+  if (!window.Telegram || !window.Telegram.WebApp) return; // not in Telegram
+
+  const tg = window.Telegram.WebApp;
+
+  // Tell Telegram we're ready
+  tg.ready();
+
+  // Expand to full height (no bottom sheet)
+  tg.expand();
+
+  // Apply Telegram theme colors
+  function applyTelegramTheme() {
+    const tp = tg.themeParams;
+    const dark = tg.colorScheme === 'dark';
+
+    // Map Telegram theme to our CSS variables
+    const vars = {
+      '--bg':        dark ? (tp.secondary_bg_color || '#1c1c1e')  : (tp.secondary_bg_color || '#F5F7F8'),
+      '--surface':   dark ? (tp.bg_color || '#2c2c2e')            : (tp.bg_color || '#FFFFFF'),
+      '--border':    dark ? (tp.hint_color || '#3a3a3c')           : (tp.hint_color || '#DDE3E8'),
+      '--ink':       dark ? (tp.text_color || '#ffffff')           : (tp.text_color || '#0B1F33'),
+      '--ink-muted': dark ? (tp.hint_color || '#8e8e93')           : (tp.hint_color || '#5B6B7A'),
+      '--primary':   tp.button_color || '#005EB8',
+    };
+
+    Object.entries(vars).forEach(([k, v]) => {
+      document.documentElement.style.setProperty(k, v);
+    });
+  }
+
+  applyTelegramTheme();
+  tg.onEvent('themeChanged', applyTelegramTheme);
+
+  // Show banner
+  document.getElementById('tgBanner').style.display = 'block';
+
+  // Haptic feedback on tab switches
+  const origShowTab = showTab;
+  showTab = function(t) {
+    tg.HapticFeedback?.impactOccurred?.('light');
+    origShowTab(t);
+  };
+
+  // Native back button (shows when not on main tab)
+  const BackButton = tg.BackButton;
+  BackButton.onClick(() => showTab('dash'));
+  const origShowTab2 = showTab;
+  showTab = function(t) {
+    if (t !== 'dash') BackButton.show();
+    else BackButton.hide();
+    origShowTab2(t);
+  };
+
+  // Set header color
+  tg.setHeaderColor(tg.themeParams.secondary_bg_color || (tg.colorScheme === 'dark' ? '#1c1c1e' : '#F5F7F8'));
+})();
+
+// Poll every 5 seconds (live data from shared DB)
+fetchData();
+setInterval(fetchData, 5000);
+</script>
+</body>
+</html>

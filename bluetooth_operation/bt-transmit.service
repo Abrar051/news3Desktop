@@ -1,0 +1,15 @@
+[Unit]
+Description=Health sensor Bluetooth transmitter
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/Desktop/News3
+ExecStart=/home/pi/news3/bin/python /home/pi/Desktop/News3/bt_transmit.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

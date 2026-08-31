@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NEWS2+ (Simulate)
+Comment=NEWS2+ Dashboard — simulation mode with synthetic data and Telegram AI agent
+Exec=/home/abrar/Desktop/news2+/run.sh --simulate --no-bluetooth
+Path=/home/abrar/Desktop/news2+
+Icon=applications-science
+Terminal=false
+Categories=Science;System;Monitor;
+StartupNotify=true
+StartupWMClass=NEWS2 Patient Monitoring Dashboard

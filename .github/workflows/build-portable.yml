@@ -1,0 +1,104 @@
+name: build-portable
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            artifact: news2-portable-linux-x86_64
+            binary: news2
+          - os: windows-latest
+            artifact: news2-portable-windows-x86_64
+            binary: news2.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tcl/Tk dev libraries BEFORE setup-python: the standalone CPython
+      # builds _tkinter only when tcl/tk are present at build time.
+      - name: Install Tcl/Tk dev libraries + xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tcl-dev tk-dev xvfb
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install build requirements
+        run: pip install -r requirements-portable.txt
+
+      - name: Verify tkinter importable
+        run: python -c "import tkinter; print('tk', tkinter.TkVersion)"
+
+      - name: Bluetooth receiver self-test
+        run: python -m app.bluetooth.test_receiver
+
+      # Informational: which transport the receiver picks on this OS.
+      # Windows → ctypes AF_BTH (stdlib; pybluez2 not bundled — its
+      # master RFCOMM socket is broken); Linux CI → rfcomm device path
+      # (the CI Python has no AF_BLUETOOTH — python-build-standalone
+      # excludes BlueZ headers). Must not fail.
+      - name: Probe Bluetooth transport selection
+        run: |
+          python -c "import threading; from app.bluetooth.receiver import BluetoothReceiver; r = BluetoothReceiver(threading.Event()); print('transport selected:', r._make_transport().name)"
+          python -c "import socket; print('AF_BLUETOOTH:', hasattr(socket, 'AF_BLUETOOTH'))"
+
+      - name: Build (PyInstaller)
+        run: pyinstaller packaging/news2.spec --noconfirm --distpath dist
+
+      - name: Assemble application/ folder
+        shell: bash
+        run: |
+          mv dist/news2 application
+          mkdir -p application/data
+          printf 'The SQLite database (news2.db) lives here — created on first run,\nor copied from the Pi with packaging/snapshot_db.py.\n' > application/data/README.txt
+          cp packaging/launcher-files/start.sh packaging/launcher-files/start-live.sh \
+             packaging/launcher-files/start.bat packaging/launcher-files/start-live.bat \
+             packaging/launcher-files/start-bt.sh packaging/launcher-files/start-bt.bat \
+             packaging/launcher-files/README.txt application/
+          chmod +x application/start.sh application/start-live.sh application/start-bt.sh 2>/dev/null || true
+
+      - name: Smoke test — web server re-entry (sentinel)
+        shell: bash
+        run: |
+          ./application/${{ matrix.binary }} --flask-server --port 5001 --host 127.0.0.1 &
+          ok=1
+          for i in $(seq 1 40); do
+            if python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:5001/api/v1/dashboard',timeout=2)"; then ok=0; break; fi
+            sleep 1
+          done
+          python -c "import urllib.request;d=urllib.request.urlopen('http://127.0.0.1:5001/',timeout=5).read();assert b'NEWS2' in d or len(d)>50"
+          kill %1 2>/dev/null || true
+          exit $ok
+
+      - name: Smoke test — GUI stays alive (Linux, xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          # `|| code=$?` so bash -e doesn't kill the step on timeout's 124
+          code=0
+          timeout 40 xvfb-run -a ./application/news2 --simulate --db-path "$PWD/application/data/ci-smoke.db" || code=$?
+          if [ "$code" -eq 124 ]; then echo "GUI alive after 40s (expected)"; exit 0; fi
+          echo "GUI exited early with code $code"; exit 1
+
+      - name: Smoke test — GUI stays alive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\application\news2.exe" -ArgumentList '--simulate','--db-path',"$PWD\application\data\ci-smoke.db" -PassThru
+          Start-Sleep -Seconds 30
+          if ($p.HasExited) { Write-Host "GUI exited early: $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "GUI alive after 30s (expected)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: application
+          if-no-files-found: error

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NEWS2+ (Real Sensors)
+Comment=NEWS2+ Dashboard — live sensors with Telegram AI agent
+Exec=/home/abrar/Desktop/news2+/run.sh --no-bluetooth
+Path=/home/abrar/Desktop/news2+
+Icon=applications-science
+Terminal=false
+Categories=Science;System;Monitor;
+StartupNotify=true
+StartupWMClass=NEWS2 Patient Monitoring Dashboard

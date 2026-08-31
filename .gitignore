@@ -1,0 +1,47 @@
+# Virtual environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# SQLite database + WAL sidecars (may contain patient data)
+app/data/*.db
+app/data/*.db-wal
+app/data/*.db-shm
+app/data/*.db-journal
+
+# Named pipes
+.lgd-nfy0
+
+# IDE / editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Environment variables
+.env
+
+# CSV exports (data, not code)
+*.csv
+
+# Portable packaging (local builds / throwaway build venv)
+application/
+build-venv/
+build-pyinstaller/
+
+# Local x86 dev venv (desktop builds)
+venv-x86/
+
+# Local Claude Code config
+.claude/

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NEWS2+ Patient Monitor
+Comment=NEWS2 Patient Monitoring Dashboard — real sensor data, fullscreen kiosk mode
+Exec=/home/abrar/Desktop/news2+/run_kiosk.sh
+Path=/home/abrar/Desktop/news2+
+Icon=applications-science
+Terminal=false
+Categories=Science;System;Monitor;
+StartupNotify=true
+StartupWMClass=NEWS2 Patient Monitoring Dashboard
