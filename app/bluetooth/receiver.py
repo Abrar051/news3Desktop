@@ -83,16 +83,35 @@ class _Pybluez2Transport:
             self._sock = None
 
 
-class _CtypesBthTransport:
-    """Windows fallback (experimental): AF_BTH RFCOMM via ctypes Winsock.
+_WSA_ERRORS = {
+    10013: "permission denied — run as the user that paired the device",
+    10048: "address in use — another app holds the RFCOMM channel",
+    10049: "address not available — device not paired with Windows",
+    10050: "Bluetooth network is down — check the adapter",
+    10060: "connect timed out — is bt_transmit.py running on the Pi "
+           "(and is the channel free)?",
+    10061: "connection refused — the Pi's RFCOMM channel is busy with "
+           "another client, or bt_transmit.py is not running",
+    10064: "host down — the Pi is unreachable / not paired",
+    10065: "no route to host — the Pi is out of range or powered off",
+}
 
-    Only reached if pybluez2 failed to import in the frozen bundle — the
-    CI build makes pybluez2 import a hard gate, so this is insurance.
+_FIONBIO = 0x8004667E          # ioctlsocket flag for non-blocking mode
+_WSAEWOULDBLOCK = 10035        # expected while a non-blocking connect runs
+
+
+class _CtypesBthTransport:
+    """Windows transport: AF_BTH RFCOMM via ctypes Winsock (stdlib only).
+
+    Used when pybluez2 is unavailable (the frozen bundle ships without it
+    — PyPI has no cp313 wheels and its master RFCOMM socket is broken on
+    Windows).  Connect is non-blocking with a 5 s wait so an unreachable
+    Pi surfaces a real WSA error instead of hanging the receiver thread.
     """
-    name = "ctypes-afbth (experimental)"
-    hint = ("pybluez2 unavailable — using the experimental ctypes "
-            "transport. Pair 'Pi-Health' once in Windows Bluetooth "
-            "settings first.")
+    name = "ctypes-afbth"
+    hint = ("Pair 'Pi-Health' once in Windows Bluetooth settings (with "
+            "bt_transmit.py running on the Pi), and make sure no other "
+            "machine is already connected to the Pi's channel.")
 
     def __init__(self, mac, channel):
         self._mac, self._channel = mac, channel
@@ -100,6 +119,7 @@ class _CtypesBthTransport:
 
     def connect(self):
         import ctypes
+        import select
         from ctypes import wintypes
         ws2 = ctypes.windll.ws2_32
 
@@ -125,15 +145,56 @@ class _CtypesBthTransport:
         fd = ws2.socket(32, 1, 3)      # AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM
         if fd == -1:
             raise OSError("winsock socket() failed for AF_BTH")
-        try:
-            rc = ws2.connect(fd, ctypes.byref(sa), ctypes.sizeof(sa))
-            if rc != 0:
-                raise OSError(f"winsock connect failed (rc={rc})")
-        except Exception:
+
+        def _close():
             ws2.closesocket(fd)
+
+        try:
+            # Non-blocking connect so an unreachable Pi can't hang the
+            # receiver thread forever (Winsock RFCOMM connects can block
+            # for minutes in blocking mode).
+            one = ctypes.c_ulong(1)
+            zero = ctypes.c_ulong(0)
+            if ws2.ioctlsocket(fd, ctypes.c_ulong(_FIONBIO),
+                               ctypes.byref(one)) != 0:
+                raise OSError("winsock ioctlsocket(FIONBIO) failed")
+            rc = ws2.connect(fd, ctypes.byref(sa), ctypes.sizeof(sa))
+            if rc != 0 and ws2.WSAGetLastError() != _WSAEWOULDBLOCK:
+                raise OSError(_wsa_error(ws2.WSAGetLastError()))
+
+            sock = socket.socket(fileno=fd)
+            try:
+                if rc != 0:
+                    # Connect in progress — wait up to 5 s for completion
+                    _, writable, errored = select.select(
+                        [], [sock], [sock], 5.0)
+                    if not writable:
+                        raise OSError(
+                            _WSA_ERRORS.get(10060, "connect timed out"))
+                    if errored:
+                        try:
+                            err = sock.getsockopt(socket.SOL_SOCKET,
+                                                  socket.SO_ERROR)
+                            if err:
+                                raise OSError(_wsa_error(err))
+                        except OSError as e:
+                            # getsockopt(SO_ERROR) raises with the WSA code
+                            # as errno when a pending error exists
+                            if e.errno:
+                                raise OSError(_wsa_error(e.errno)) from None
+                            raise
+                # Back to blocking mode for the stream reads
+                if ws2.ioctlsocket(fd, ctypes.c_ulong(_FIONBIO),
+                                   ctypes.byref(zero)) != 0:
+                    raise OSError("winsock ioctlsocket(FIONBIO reset) failed")
+            except Exception:
+                sock.detach()          # keep _close() from double-closing
+                raise
+        except Exception:
+            _close()
             raise
-        sock = socket.socket(fileno=fd)
-        sock.settimeout(1)
+
+        sock.settimeout(1)             # stream recv — keeps shutdown snappy
         self._sock = sock
 
     def recv(self, n):
@@ -146,6 +207,14 @@ class _CtypesBthTransport:
             except Exception:
                 pass
             self._sock = None
+
+
+def _wsa_error(code):
+    """Human-readable message for a WSA error code."""
+    msg = _WSA_ERRORS.get(code)
+    if msg:
+        return f"winsock: {msg} (WSA {code})"
+    return f"winsock connect failed (WSA {code})"
 
 
 class _AfBluetoothTransport:
